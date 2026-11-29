@@ -49,3 +49,28 @@ class Shuttle(models.Model):
     identifier = models.CharField(max_length=50, unique=True)
     status = models.CharField(max_length=30, default='idle')
     battery_percent = models.PositiveSmallIntegerField(default=100)
+
+
+class OccupancySnapshot(models.Model):
+    """End-of-day occupancy count, used for the 7-day dashboard chart."""
+    date = models.DateField(unique=True)
+    occupied = models.PositiveSmallIntegerField()
+    free = models.PositiveSmallIntegerField()
+
+
+class MovementLog(models.Model):
+    """Audit trail: who loaded or unloaded which pallet, and when."""
+    class Action(models.TextChoices):
+        LOAD = 'load', 'Load'
+        UNLOAD = 'unload', 'Unload'
+
+    pallet = models.ForeignKey(Pallet, on_delete=models.CASCADE, related_name='movements')
+    action = models.CharField(max_length=10, choices=Action.choices)
+    location_code = models.CharField(max_length=2)
+    performed_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='movements'
+    )
+    timestamp = models.DateTimeField(auto_now_add=True)
+
+
+   
