@@ -10,4 +10,6 @@ urlpatterns = [
     path('api/map/', views.warehouse_map),
     path('api/pallets/load/', views.load_pallet),
     path('api/pallets/unload/', views.unload_pallet),
+    path('api/shuttle/', views.shuttle_status),
+    path('api/dashboard/', views.dashboard),
 ]

@@ -6,7 +6,9 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Location, MovementLog, Pallet
+from datetime import timedelta
+
+from .models import Location, MovementLog, OccupancySnapshot, Pallet, Shuttle
 from .permissions import role_required
 
 
@@ -181,3 +183,75 @@ def unload_pallet(request):
         )
 
     return Response({'detail': f'Pallet {pallet.pallet_number} unloaded from {code}.'})
+
+# ---------- shuttle ----------
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def shuttle_status(request):
+    shuttle = Shuttle.objects.order_by('id').first()
+    if shuttle is None:
+        return Response({'detail': 'No shuttle configured.'}, status=404)
+    return Response({
+        'identifier': shuttle.identifier,
+        'status': shuttle.status,
+        'battery_percent': shuttle.battery_percent,
+    })
+
+
+# ---------- auditor dashboard ----------
+
+@api_view(['GET'])
+@permission_classes([role_required('admin', 'auditor')])
+def dashboard(request):
+    total = Location.objects.filter(is_transfer=False).count()
+    pallets = (
+        Pallet.objects
+        .filter(is_active=True, location__isnull=False, location__is_transfer=False)
+        .select_related('location')
+        .order_by('location__code')
+    )
+    occupied = pallets.count()
+
+    # 7 daily points: today is live, the previous 6 days come from stored snapshots.
+    today = timezone.localdate()
+    snapshots = {
+        s.date: s for s in OccupancySnapshot.objects.filter(
+            date__gte=today - timedelta(days=6), date__lt=today)
+    }
+    history = []
+    for offset in range(6, -1, -1):
+        day = today - timedelta(days=offset)
+        if offset == 0:
+            point = {'occupied': occupied, 'free': total - occupied, 'source': 'live'}
+        elif day in snapshots:
+            snap = snapshots[day]
+            point = {'occupied': snap.occupied, 'free': snap.free, 'source': 'snapshot'}
+        else:
+            point = {'occupied': None, 'free': None, 'source': 'missing'}
+        history.append({'date': day.isoformat(), **point})
+
+    recent = (
+        MovementLog.objects
+        .select_related('pallet', 'performed_by')
+        .order_by('-timestamp')[:10]
+    )
+
+    return Response({
+        'total_storage': total,
+        'occupied': occupied,
+        'free': total - occupied,
+        'history': history,
+        'pallets': [
+            {**pallet_data(p), 'location': p.location.code} for p in pallets
+        ],
+        'recent_movements': [
+            {
+                'action': m.action,
+                'pallet_number': m.pallet.pallet_number,
+                'location': m.location_code,
+                'by': m.performed_by.username if m.performed_by else None,
+                'timestamp': m.timestamp,
+            } for m in recent
+        ],
+    })
