@@ -1,3 +1,4 @@
+from django.utils import timezone
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, transaction
 from rest_framework.authtoken.models import Token
@@ -147,3 +148,36 @@ def load_pallet(request):
 
     location.refresh_from_db()
     return Response(location_data(location), status=201)
+
+@api_view(['POST'])
+@permission_classes([role_required('admin', 'technician')])
+def unload_pallet(request):
+    data = request.data
+    if not hasattr(data, 'get'):
+        return Response({'detail': 'Invalid input.'}, status=400)
+
+    code = str(data.get('location', '')).strip().upper()
+    if not code:
+        return Response(
+            {'detail': 'Invalid input.', 'errors': {'location': 'Required.'}}, status=400)
+
+    with transaction.atomic():
+        try:
+            location = Location.objects.select_for_update().get(code=code)
+        except Location.DoesNotExist:
+            return Response({'detail': f'Location {code} does not exist.'}, status=404)
+
+        pallet = Pallet.objects.filter(location=location, is_active=True).first()
+        if pallet is None:
+            return Response({'detail': f'Location {code} is already empty.'}, status=409)
+
+        pallet.is_active = False
+        pallet.location = None
+        pallet.unloaded_at = timezone.now()
+        pallet.save()
+        MovementLog.objects.create(
+            pallet=pallet, action=MovementLog.Action.UNLOAD,
+            location_code=code, performed_by=request.user,
+        )
+
+    return Response({'detail': f'Pallet {pallet.pallet_number} unloaded from {code}.'})
