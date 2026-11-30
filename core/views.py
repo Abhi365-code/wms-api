@@ -1,3 +1,4 @@
+import re
 from django.utils import timezone
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, transaction
@@ -8,7 +9,7 @@ from rest_framework.response import Response
 
 from datetime import timedelta
 
-from .models import Location, MovementLog, OccupancySnapshot, Pallet, Shuttle
+from .models import Location, MovementLog, OccupancySnapshot, Pallet, Shuttle, User
 from .permissions import role_required
 
 
@@ -255,3 +256,117 @@ def dashboard(request):
             } for m in recent
         ],
     })
+
+# ---------- admin: user management ----------
+
+USERNAME_RE = re.compile(r'^[A-Za-z0-9_.@+-]{3,150}$')
+ASSIGNABLE_ROLES = (User.Role.AUDITOR, User.Role.TECHNICIAN)
+
+
+def password_error(password):
+    """Return an error message, or None if the password is acceptable."""
+    if (not isinstance(password, str)
+            or not 12 <= len(password) <= 128
+            or any(ch.isspace() for ch in password)):
+        return 'Must be 12-128 characters with no spaces.'
+    return None
+
+
+def admin_user_data(user):
+    return {
+        'id': user.id,
+        'username': user.username,
+        'role': user.role,
+        'is_active': user.is_active,
+        'date_joined': user.date_joined,
+    }
+
+
+def get_target_user(user_id):
+    return User.objects.filter(pk=user_id).first()
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([role_required('admin')])
+def users_collection(request):
+    if request.method == 'GET':
+        users = User.objects.order_by('username')
+        return Response([admin_user_data(u) for u in users])
+
+    data = request.data
+    if not hasattr(data, 'get'):
+        return Response({'detail': 'Invalid input.'}, status=400)
+
+    username = str(data.get('username', '')).strip()
+    password = data.get('password', '')
+    role = data.get('role', '')
+
+    errors = {}
+    if not USERNAME_RE.match(username):
+        errors['username'] = '3-150 characters: letters, digits and _ . @ + -'
+    if password_error(password):
+        errors['password'] = password_error(password)
+    if role not in ASSIGNABLE_ROLES:
+        errors['role'] = 'Must be auditor or technician.'
+    if errors:
+        return Response({'detail': 'Invalid input.', 'errors': errors}, status=400)
+
+    if User.objects.filter(username__iexact=username).exists():
+        return Response({'detail': 'That username is already taken.'}, status=409)
+    try:
+        user = User.objects.create_user(username=username, password=password, role=role)
+    except IntegrityError:
+        return Response({'detail': 'That username is already taken.'}, status=409)
+    return Response(admin_user_data(user), status=201)
+
+
+@api_view(['PATCH', 'DELETE'])
+@permission_classes([role_required('admin')])
+def user_detail(request, user_id):
+    target = get_target_user(user_id)
+    if target is None:
+        return Response({'detail': 'User not found.'}, status=404)
+    if target.role == User.Role.ADMIN:
+        return Response(
+            {'detail': 'Admin accounts cannot be changed or removed here.'}, status=403)
+
+    if request.method == 'DELETE':
+        target.is_active = False
+        target.save(update_fields=['is_active'])
+        Token.objects.filter(user=target).delete()
+        return Response(status=204)
+
+    data = request.data
+    role = data.get('role', '') if hasattr(data, 'get') else ''
+    if role not in ASSIGNABLE_ROLES:
+        return Response({
+            'detail': 'Invalid input.',
+            'errors': {'role': 'Must be auditor or technician.'},
+        }, status=400)
+    target.role = role
+    target.save(update_fields=['role'])
+    return Response(admin_user_data(target))
+
+
+@api_view(['POST'])
+@permission_classes([role_required('admin')])
+def user_password(request, user_id):
+    target = get_target_user(user_id)
+    if target is None:
+        return Response({'detail': 'User not found.'}, status=404)
+    if target.role == User.Role.ADMIN and target.id != request.user.id:
+        return Response({'detail': 'Another admin\'s password cannot be reset here.'}, status=403)
+
+    data = request.data
+    password = data.get('password', '') if hasattr(data, 'get') else ''
+    if password_error(password):
+        return Response({
+            'detail': 'Invalid input.',
+            'errors': {'password': password_error(password)},
+        }, status=400)
+
+    target.set_password(password)
+    target.save(update_fields=['password'])
+    if target.id != request.user.id:
+        Token.objects.filter(user=target).delete()   # force them to log in again
+    return Response({'detail': 'Password updated.'})

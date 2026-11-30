@@ -12,4 +12,7 @@ urlpatterns = [
     path('api/pallets/unload/', views.unload_pallet),
     path('api/shuttle/', views.shuttle_status),
     path('api/dashboard/', views.dashboard),
+    path('api/users/', views.users_collection),
+    path('api/users/<int:user_id>/', views.user_detail),
+    path('api/users/<int:user_id>/password/', views.user_password),
 ]
