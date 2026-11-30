@@ -1,13 +1,53 @@
 from django.contrib.auth import authenticate
+from django.db import IntegrityError, transaction
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from .models import Location, MovementLog, Pallet
+from .permissions import role_required
+
+
+# ---------- helpers ----------
 
 def user_data(user):
     return {'id': user.id, 'username': user.username, 'role': user.role}
 
+
+def pallet_data(pallet):
+    return {
+        'id': pallet.id,
+        'pallet_number': pallet.pallet_number,
+        'barcode': pallet.barcode,
+        'item_name': pallet.item_name,
+        'quantity': pallet.quantity,
+        'loaded_at': pallet.loaded_at,
+    }
+
+
+def location_data(location):
+    pallet = getattr(location, 'pallet', None)
+    return {
+        'code': location.code,
+        'is_transfer': location.is_transfer,
+        'occupied': pallet is not None,
+        'pallet': pallet_data(pallet) if pallet else None,
+    }
+
+
+def parse_quantity(value):
+    """Return a positive int, or None if the value is not valid."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        quantity = int(value)
+    except ValueError:
+        return None
+    return quantity if quantity > 0 else None
+
+
+# ---------- auth ----------
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -38,3 +78,72 @@ def logout(request):
 @permission_classes([IsAuthenticated])
 def me(request):
     return Response(user_data(request.user))
+
+
+# ---------- warehouse ----------
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def warehouse_map(request):
+    locations = Location.objects.select_related('pallet').order_by('code')
+    return Response([location_data(loc) for loc in locations])
+
+
+@api_view(['POST'])
+@permission_classes([role_required('admin', 'technician')])
+def load_pallet(request):
+    data = request.data
+    if not hasattr(data, 'get'):
+        return Response({'detail': 'Invalid input.'}, status=400)
+
+    pallet_number = str(data.get('pallet_number', '')).strip()
+    barcode = str(data.get('barcode', '')).strip()
+    item_name = str(data.get('item_name', '')).strip()
+    code = str(data.get('location', '')).strip().upper()
+    quantity = parse_quantity(data.get('quantity'))
+
+    # 1. Validate every field and report all problems together.
+    errors = {}
+    if not pallet_number or len(pallet_number) > 50:
+        errors['pallet_number'] = 'Required, max 50 characters.'
+    if not barcode or len(barcode) > 100:
+        errors['barcode'] = 'Required, max 100 characters.'
+    if not item_name or len(item_name) > 200:
+        errors['item_name'] = 'Required, max 200 characters.'
+    if quantity is None:
+        errors['quantity'] = 'Must be a whole number greater than 0.'
+    if not code:
+        errors['location'] = 'Required.'
+    if errors:
+        return Response({'detail': 'Invalid input.', 'errors': errors}, status=400)
+
+    # 2. Check business rules and save, all-or-nothing.
+    try:
+        with transaction.atomic():
+            try:
+                location = Location.objects.select_for_update().get(code=code)
+            except Location.DoesNotExist:
+                return Response({'detail': f'Location {code} does not exist.'}, status=404)
+            if location.is_transfer:
+                return Response(
+                    {'detail': 'A1 is the transfer point and cannot store pallets.'}, status=400)
+            if Pallet.objects.filter(location=location).exists():
+                return Response({'detail': f'Location {code} is already occupied.'}, status=409)
+            if Pallet.objects.filter(pallet_number=pallet_number, is_active=True).exists():
+                return Response({'detail': 'Pallet number is already in stock.'}, status=409)
+            if Pallet.objects.filter(barcode=barcode, is_active=True).exists():
+                return Response({'detail': 'Barcode is already in stock.'}, status=409)
+
+            pallet = Pallet.objects.create(
+                pallet_number=pallet_number, barcode=barcode, item_name=item_name,
+                quantity=quantity, location=location,
+            )
+            MovementLog.objects.create(
+                pallet=pallet, action=MovementLog.Action.LOAD,
+                location_code=code, performed_by=request.user,
+            )
+    except IntegrityError:
+        return Response({'detail': 'Conflict: location or pallet was just taken.'}, status=409)
+
+    location.refresh_from_db()
+    return Response(location_data(location), status=201)
