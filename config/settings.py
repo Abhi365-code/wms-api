@@ -61,9 +61,12 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database: hosted deployments set DATABASE_URL (Postgres);
 # local runs use SQLite at SQLITE_PATH (default: db.sqlite3 in the project root).
+# Database: hosted deployments set DATABASE_URL (Postgres);
+# local runs use SQLite at SQLITE_PATH (default: db.sqlite3 in the project root).
 if os.environ.get('DATABASE_URL'):
     DATABASES = {
-        'default': dj_database_url.parse(os.environ['DATABASE_URL'], conn_max_age=600)
+        'default': dj_database_url.parse(
+            os.environ['DATABASE_URL'], conn_max_age=60, conn_health_checks=True)
     }
 else:
     DATABASES = {

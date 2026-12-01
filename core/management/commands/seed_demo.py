@@ -64,16 +64,14 @@ class Command(BaseCommand):
             defaults={'status': 'idle', 'battery_percent': 87},
         )
 
-    def seed_pallets(self):
+        def seed_pallets(self):
+        # Only seed sample stock into an empty warehouse; never re-add removed pallets.
+         if Pallet.objects.exists():
+            return
         for number, barcode, item, qty, code in SAMPLE_PALLETS:
-            location = Location.objects.get(code=code)
-            if Pallet.objects.filter(location=location).exists():
-                continue
-            if Pallet.objects.filter(pallet_number=number, is_active=True).exists():
-                continue
             Pallet.objects.create(
                 pallet_number=number, barcode=barcode, item_name=item,
-                quantity=qty, location=location,
+                quantity=qty, location=Location.objects.get(code=code),
             )
 
     def seed_history(self):
